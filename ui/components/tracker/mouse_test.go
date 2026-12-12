@@ -200,8 +200,42 @@ func TestRegionsNoVolumeAutohide(t *testing.T) {
 	if !regions.Volume.IsEmpty() {
 		t.Errorf("volume region should be hidden, got %+v", regions.Volume)
 	}
+	if !regions.VolumeBar.IsEmpty() {
+		t.Errorf("volume bar region should be hidden, got %+v", regions.VolumeBar)
+	}
 	if got := cell(t, lineOf(t, view, regions.Progress.Y), regions.Progress.X); got != string(m.progress.Full) {
 		t.Errorf("autohide: progress start cell: got %q", got)
+	}
+}
+
+func TestVolumeBarRegionMatchesVisualBar(t *testing.T) {
+	for _, vol := range []float64{0.0, 0.5, 1.0} {
+		m := newTestModel()
+		m.volume = vol
+		view, regions := m.view()
+		if regions.VolumeBar.IsEmpty() {
+			t.Fatalf("vol=%.1f: volume bar region is empty", vol)
+		}
+
+		volumeLine := lineOf(t, view, regions.VolumeBar.Y)
+		fullRune := string(m.volumeBar.Full)
+		emptyRune := string(m.volumeBar.Empty)
+
+		startCell := cell(t, volumeLine, regions.VolumeBar.X)
+		if startCell != fullRune && startCell != emptyRune {
+			t.Errorf("vol=%.1f: start cell at X=%d is %q, want bar rune", vol, regions.VolumeBar.X, startCell)
+		}
+
+		endX := regions.VolumeBar.X + regions.VolumeBar.Width - 1
+		endCell := cell(t, volumeLine, endX)
+		if endCell != fullRune && endCell != emptyRune {
+			t.Errorf("vol=%.1f: end cell at X=%d is %q, want bar rune", vol, endX, endCell)
+		}
+
+		afterCell := cell(t, volumeLine, endX+1)
+		if afterCell == fullRune || afterCell == emptyRune {
+			t.Errorf("vol=%.1f: cell after VolumeBar at X=%d is %q, expected percentage separator", vol, endX+1, afterCell)
+		}
 	}
 }
 

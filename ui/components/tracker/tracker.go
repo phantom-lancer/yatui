@@ -336,6 +336,7 @@ func (m *Model) view() (string, *Regions) {
 	var volumeIndicator string
 	var volumeIndicatorWidth int
 	var volumeBarX int
+	var volumeBarWidth int
 	if style.VolumeIndicatorWidth > 0 && m.width > style.VolumeIndicatorAutohide {
 		var volumeIcon string
 		if m.volume <= 0 {
@@ -356,6 +357,7 @@ func (m *Model) view() (string, *Regions) {
 		volumeIndicator = " " + volumeIcon + " " + m.volumeBar.ViewAs(m.volume)
 		volumeIndicatorWidth = lipgloss.Width(volumeIndicator)
 		volumeBarX = 1 + lipgloss.Width(volumeIcon) + 1
+		volumeBarWidth = volumeBarVisualWidth(m.volumeBar, m.volume)
 	}
 
 	var eqButton string
@@ -440,7 +442,7 @@ func (m *Model) view() (string, *Regions) {
 	repeatX := nextX + nextW + gapW
 	progressX := repeatX + repeatW + gapW + style.TrackProgressStyle.GetPaddingLeft()
 	volumeX := progressX - style.TrackProgressStyle.GetPaddingLeft() + lipgloss.Width(progressBlock)
-	eqX := volumeX + volumeBarX + m.volumeBar.Width + gapW
+	eqX := volumeX + volumeIndicatorWidth + gapW
 
 	regions.PrevButton = Rect{X: prevX, Y: rowY, Width: prevW, Height: 1}
 	regions.PlayButton = Rect{X: playX, Y: rowY, Width: playW, Height: 1}
@@ -448,7 +450,7 @@ func (m *Model) view() (string, *Regions) {
 	regions.Repeat = Rect{X: repeatX, Y: rowY, Width: repeatW, Height: 1}
 	regions.Progress = Rect{X: progressX, Y: rowY, Width: m.progress.Width, Height: 1}
 	regions.Volume = Rect{X: volumeX, Y: rowY, Width: volumeIndicatorWidth, Height: 1}
-	regions.VolumeBar = Rect{X: volumeX + volumeBarX, Y: rowY, Width: m.volumeBar.Width, Height: 1}
+	regions.VolumeBar = Rect{X: volumeX + volumeBarX, Y: rowY, Width: volumeBarWidth, Height: 1}
 	regions.EQ = Rect{X: eqX, Y: rowY, Width: eqButtonWidth, Height: 1}
 	regions.Dislike = Rect{X: 0, Y: 0, Width: 0, Height: 0}
 
@@ -547,6 +549,17 @@ func (m *Model) view() (string, *Regions) {
 
 	m.regions = regions
 	return style.TrackBoxStyle.Width(m.width).Render(tracker), regions
+}
+
+// volumeBarVisualWidth returns the width of the volume bar glyphs excluding
+// the trailing percentage text rendered by bubbles/progress.
+func volumeBarVisualWidth(bar progress.Model, percent float64) int {
+	if !bar.ShowPercentage {
+		return bar.Width
+	}
+	pct := clamp01(percent)
+	percentText := bar.PercentageStyle.Inline(true).Render(fmt.Sprintf(bar.PercentFormat, pct*100))
+	return max(0, bar.Width-lipgloss.Width(percentText))
 }
 
 // Regions returns clickable areas of the last rendered view.
