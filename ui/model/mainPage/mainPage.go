@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/phantom-lancer/yatui/api"
@@ -1098,21 +1099,40 @@ func (m *Model) mediaHandle() {
 	}
 }
 
+func sanitizeCoverTrackID(id string) string {
+	var b strings.Builder
+	b.Grow(len(id))
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
 func (m *Model) coverFilePath(track *api.Track) string {
+	if track == nil || track.Id == "" {
+		return ""
+	}
 	tempDir := filepath.Join(os.TempDir(), config.DirName)
 	if os.MkdirAll(tempDir, 0755) != nil {
 		return ""
 	}
-	// one cover file, rewritten per track: a file per track grew without a
-	// bound in the temp directory
-	return filepath.Join(tempDir, "cover.jpg")
+	// one file per track ID so mpris:artUrl changes on track switch and DE
+	// widgets reload the artwork; pruneCoverDir keeps the directory bounded
+	return filepath.Join(tempDir, "cover-"+sanitizeCoverTrackID(track.Id)+".jpg")
 }
 
-// coverFileFor is the file the player is told about: the shared cover when it
+// coverFileFor is the file the player is told about: the track cover when it
 // is ready, and nothing otherwise, rather than a stale picture of the
 // previous track.
 func (m *Model) coverFileFor(track *api.Track) string {
 	path := m.coverFilePath(track)
+	if path == "" {
+		return ""
+	}
 	stat, err := os.Stat(path)
 	if err != nil || stat.Size() == 0 || time.Since(stat.ModTime()) > coverMaxAge {
 		return ""

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/phantom-lancer/yatui/api"
 )
 
 // The temp directory used to collect one cover file per track forever and a
@@ -89,9 +91,55 @@ func TestCoverFileForIgnoresMissingCover(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
+	t.Setenv("TMPDIR", dir)
+
+	m := &Model{}
+	if path := m.coverFileFor(&api.Track{Id: "track-missing"}); path != "" {
+		t.Fatalf("a missing cover must not be reported: %q", path)
+	}
+}
+
+func TestCoverFileForRejectsNilAndEmptyId(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+	t.Setenv("TMPDIR", dir)
 
 	m := &Model{}
 	if path := m.coverFileFor(nil); path != "" {
-		t.Fatalf("a missing cover must not be reported: %q", path)
+		t.Fatalf("nil track cover must be empty, got %q", path)
+	}
+	if path := m.coverFileFor(&api.Track{}); path != "" {
+		t.Fatalf("empty track id cover must be empty, got %q", path)
+	}
+}
+
+func TestCoverFilePathDistinctPerTrack(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+	t.Setenv("TMPDIR", dir)
+
+	m := &Model{}
+	trackA := &api.Track{Id: "111"}
+	trackB := &api.Track{Id: "222"}
+
+	pathA := m.coverFilePath(trackA)
+	pathB := m.coverFilePath(trackB)
+	if pathA == "" || pathB == "" {
+		t.Fatalf("expected non-empty cover paths, got %q and %q", pathA, pathB)
+	}
+	if pathA == pathB {
+		t.Fatalf("expected distinct cover paths per track, got %q", pathA)
+	}
+
+	if err := os.WriteFile(pathA, []byte("cover-a"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.coverFileFor(trackA); got != pathA {
+		t.Fatalf("coverFileFor(trackA) = %q, want %q", got, pathA)
+	}
+	if got := m.coverFileFor(trackB); got != "" {
+		t.Fatalf("coverFileFor(trackB) = %q, want empty when not downloaded", got)
 	}
 }

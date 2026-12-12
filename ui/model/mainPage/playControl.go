@@ -1,10 +1,12 @@
 package mainpage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -300,32 +302,71 @@ func (m *Model) loadTrack(generation int64, track *api.Track) {
 	go func() {
 		defer wg.Done()
 		coverPath := m.coverFilePath(track)
-		coverFile, ferr := os.OpenFile(coverPath, os.O_CREATE|os.O_RDWR, 0755)
-		if ferr != nil {
-			log.Print(log.LVL_WARNIGN, "unable to open cover file [%s]: %s", coverPath, ferr)
+		if coverPath == "" {
 			return
 		}
-		defer coverFile.Close()
-		stat, serr := coverFile.Stat()
+		stat, serr := os.Stat(coverPath)
 		// a cover file is reused while it is fresh, so the playlist covers
 		// of the past are not downloaded again and again
 		fresh := serr == nil && stat.Size() > 0 && time.Since(stat.ModTime()) < coverMaxAge
-		if !fresh {
-			coverFile.Truncate(0)
-			coverFile.Seek(0, io.SeekStart)
-			cType, derr := api.DownloadTrackCover(coverFile, track, 200)
-			if derr != nil {
-				log.Print(log.LVL_WARNIGN, "unable to download track [%s] cover: %s", track.Id, derr)
-				return
+		if fresh {
+			if data, rerr := os.ReadFile(coverPath); rerr == nil && len(data) > 0 {
+				coverBytes = data
+				coverType = "image/jpeg"
 			}
-			coverType = cType
-			coverFile.Sync()
-			s, _ := coverFile.Stat()
-			buf := make([]byte, s.Size())
-			coverFile.Seek(0, io.SeekStart)
-			coverFile.Read(buf)
-			coverBytes = buf
+			now := time.Now()
+			_ = os.Chtimes(coverPath, now, now)
+			return
 		}
+
+		var buf bytes.Buffer
+		cType, derr := api.DownloadTrackCover(&buf, track, 200)
+		if derr != nil {
+			log.Print(log.LVL_WARNIGN, "unable to download track [%s] cover: %s", track.Id, derr)
+			return
+		}
+		if buf.Len() == 0 {
+			return
+		}
+
+		coverDir := filepath.Dir(coverPath)
+		tmpFile, terr := os.CreateTemp(coverDir, "cover-*.tmp")
+		if terr != nil {
+			log.Print(log.LVL_WARNIGN, "unable to create temp cover file [%s]: %s", coverPath, terr)
+			return
+		}
+		tmpPath := tmpFile.Name()
+		cleanupTmp := true
+		defer func() {
+			if cleanupTmp {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+
+		if _, werr := tmpFile.Write(buf.Bytes()); werr != nil {
+			_ = tmpFile.Close()
+			log.Print(log.LVL_WARNIGN, "unable to write temp cover file [%s]: %s", tmpPath, werr)
+			return
+		}
+		if ser := tmpFile.Sync(); ser != nil {
+			_ = tmpFile.Close()
+			log.Print(log.LVL_WARNIGN, "unable to sync temp cover file [%s]: %s", tmpPath, ser)
+			return
+		}
+		if cerr := tmpFile.Close(); cerr != nil {
+			log.Print(log.LVL_WARNIGN, "unable to close temp cover file [%s]: %s", tmpPath, cerr)
+			return
+		}
+		_ = os.Chmod(tmpPath, 0644)
+		if rerr := os.Rename(tmpPath, coverPath); rerr != nil {
+			log.Print(log.LVL_WARNIGN, "unable to rename cover file [%s]: %s", coverPath, rerr)
+			return
+		}
+		cleanupTmp = false
+
+		coverType = cType
+		coverBytes = buf.Bytes()
+		pruneCoverDir(coverDir)
 	}()
 
 	if track.LyricsInfo.HasAvailableSyncLyrics && m.client != nil {
