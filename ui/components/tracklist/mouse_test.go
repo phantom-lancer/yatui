@@ -163,3 +163,11 @@ func TestLikeAt(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedItemEmptyDoesNotPanic(t *testing.T) {
+	m := newTestModel(t, nil, 60, 24)
+	item := m.SelectedItem()
+	if item.Track != nil {
+		t.Fatalf("expected nil Track on empty tracklist, got %+v", item.Track)
+	}
+}

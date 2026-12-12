@@ -696,6 +696,9 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			selectedTrack := m.tracklist.SelectedItem()
+			if selectedTrack.Track == nil {
+				break
+			}
 			m.searchDialog.Title = "Добавить " + selectedTrack.Track.Title + " в"
 			m.searchDialog.Action = "добавить"
 			m.isAddPlaylistActive = true
@@ -716,7 +719,11 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if m.albumListActive() {
 				break
 			}
-			link := api.ShareTrackLink(m.tracklist.SelectedItem().Track)
+			selectedTrack := m.tracklist.SelectedItem()
+			if selectedTrack.Track == nil {
+				break
+			}
+			link := api.ShareTrackLink(selectedTrack.Track)
 			if link != "" {
 				m.clipboard.CopyText(link)
 				m.showToast("Ссылка скопирована")
@@ -1024,7 +1031,11 @@ func (m *Model) mediaHandle() {
 			if !ok || !val {
 				break
 			}
-			currentPlaylist := m.playlists.Items()[m.currentPlaylistIndex]
+			items := m.playlists.Items()
+			if m.currentPlaylistIndex < 0 || m.currentPlaylistIndex >= len(items) {
+				break
+			}
+			currentPlaylist := items[m.currentPlaylistIndex]
 			if len(currentPlaylist.Tracks) == 0 {
 				break
 			}

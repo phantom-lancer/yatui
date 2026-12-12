@@ -78,7 +78,11 @@ func (m *Model) addPlaylistControl(msg search.Control) tea.Cmd {
 			return nil
 		}
 
-		selectedTrack := &selectedPlaylist.Tracks[m.playlistTrackIndex(m.tracklist.Index())]
+		trackIdx := m.playlistTrackIndex(m.tracklist.Index())
+		if trackIdx < 0 || trackIdx >= len(selectedPlaylist.Tracks) {
+			return nil
+		}
+		selectedTrack := &selectedPlaylist.Tracks[trackIdx]
 		pl, err := m.client.AddToPlaylist(foundPlaylist.Kind, foundPlaylist.Revision, len(foundPlaylist.Tracks), selectedTrack.Id)
 		if err != nil {
 			log.Print(log.LVL_ERROR, "failed to add track [%s] to playlist [%s]: %s", selectedTrack.Id, foundPlaylist.Name, err)
@@ -144,7 +148,7 @@ func (m *Model) renamePlaylistControl(msg input.Control) tea.Cmd {
 }
 
 func (m *Model) removeFromPlaylist(pl *playlist.Item, index int) tea.Cmd {
-	if index >= len(pl.Tracks) {
+	if pl == nil || index < 0 || index >= len(pl.Tracks) {
 		return nil
 	}
 
@@ -229,8 +233,15 @@ func (m *Model) shufflePlaylist(pl *playlist.Item) tea.Cmd {
 
 	currentTrackIndex := pl.CurrentTrack
 	selectedTrackIndex := pl.SelectedTrack
-	currentTrack := pl.Tracks[currentTrackIndex]
-	selectedTrack := pl.Tracks[selectedTrackIndex]
+	hasCurrent := currentTrackIndex >= 0 && currentTrackIndex < len(pl.Tracks)
+	hasSelected := selectedTrackIndex >= 0 && selectedTrackIndex < len(pl.Tracks)
+	var currentTrack, selectedTrack api.Track
+	if hasCurrent {
+		currentTrack = pl.Tracks[currentTrackIndex]
+	}
+	if hasSelected {
+		selectedTrack = pl.Tracks[selectedTrackIndex]
+	}
 
 	tracks := make([]api.Track, len(pl.Tracks))
 	trackList := make([]tracklist.Item, len(pl.Tracks))
@@ -239,10 +250,10 @@ func (m *Model) shufflePlaylist(pl *playlist.Item) tea.Cmd {
 	for i, v := range perm {
 		tracks[v] = pl.Tracks[i]
 		trackList[v] = tracklist.NewItem(&tracks[v])
-		if currentTrack.Id == tracks[v].Id {
+		if hasCurrent && currentTrack.Id == tracks[v].Id {
 			currentTrackIndex = v
 		}
-		if selectedTrackIndex >= 0 && selectedTrack.Id == tracks[v].Id {
+		if hasSelected && selectedTrack.Id == tracks[v].Id {
 			selectedTrackIndex = v
 		}
 	}
