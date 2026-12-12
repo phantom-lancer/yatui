@@ -308,7 +308,7 @@ func (m *Model) discordSettingsControl(message tea.Msg) (tea.Cmd, bool) {
 				return nil, true
 			}
 			ds.index = row
-			dir := 0
+			dir := -1
 			if msg.X >= ds.x+ds.width/2 {
 				dir = 1
 			}

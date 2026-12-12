@@ -10,8 +10,24 @@ import (
 
 // cycleTheme switches to the next known theme and applies it on the fly.
 func (m *Model) cycleTheme() tea.Cmd {
+	return m.cycleThemeDir(1)
+}
+
+// cycleThemeDir switches to the next (dir > 0) or previous (dir < 0) known
+// theme and applies it on the fly.
+func (m *Model) cycleThemeDir(dir int) tea.Cmd {
 	names := config.ThemeNames()
+	if len(names) == 0 {
+		return nil
+	}
+	if dir == 0 {
+		dir = 1
+	}
+
 	next := names[0]
+	if dir < 0 {
+		next = names[len(names)-1]
+	}
 
 	current := ""
 	if config.Current.Style != nil {
@@ -20,7 +36,7 @@ func (m *Model) cycleTheme() tea.Cmd {
 
 	for i, name := range names {
 		if name == current {
-			next = names[(i+1)%len(names)]
+			next = names[(i+dir%len(names)+len(names))%len(names)]
 			break
 		}
 	}
@@ -46,13 +62,22 @@ func (m *Model) applyTheme(name string) tea.Cmd {
 		config.Current.DevColors = nil
 	}
 
+	if config.Current.Style == nil {
+		config.Current.Style = &config.Style{}
+	}
 	config.Current.Style.Theme = name
 	config.Current.Style.Colors = &colors
 	style.Apply(config.Current.Style)
 
-	m.tracker.RefreshStyle()
-	m.tracklist.RefreshStyle()
-	m.playlists.RefreshStyle()
+	if m.tracker != nil {
+		m.tracker.RefreshStyle()
+	}
+	if m.tracklist != nil {
+		m.tracklist.RefreshStyle()
+	}
+	if m.playlists != nil {
+		m.playlists.RefreshStyle()
+	}
 
 	if err := config.Save(); err != nil {
 		log.Print(log.LVL_WARNIGN, "failed to save config: %s", err)

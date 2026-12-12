@@ -552,7 +552,7 @@ func (m *Model) buildSettings() []settingItem {
 				return config.Current.Style.Theme
 			},
 			apply: func(dir int) tea.Cmd {
-				cmd := m.cycleTheme()
+				cmd := m.cycleThemeDir(dir)
 				// the row list depends on the theme (the rgb speed and the
 				// dev reset are only listed there), so rebuild it in place
 				if m.settings != nil {
@@ -591,7 +591,11 @@ func (m *Model) buildSettings() []settingItem {
 				}
 			},
 			apply: func(dir int) tea.Cmd {
-				config.Current.CacheTracks = (config.Current.CacheTracks + 1) % 3
+				step := dir
+				if step == 0 {
+					step = 1
+				}
+				config.Current.CacheTracks = config.CacheType((int(config.Current.CacheTracks) + step%3 + 3) % 3)
 				m.saveConfig()
 				m.showToast("Кэш: " + cacheName(config.Current.CacheTracks) + " (после перезапуска)")
 				return nil

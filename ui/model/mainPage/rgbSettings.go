@@ -246,7 +246,7 @@ func (m *Model) rgbSettingsControl(message tea.Msg) (tea.Cmd, bool) {
 				return nil, true
 			}
 			rs.index = row
-			dir := 0
+			dir := -1
 			if msg.X >= rs.x+rs.width/2 {
 				dir = 1
 			}

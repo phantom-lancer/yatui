@@ -179,3 +179,96 @@ func TestSettingsNavigationSkipsSectionHeaders(t *testing.T) {
 		t.Fatalf("down to info row = %d, want 4", s.index)
 	}
 }
+
+func TestSettingsThemeCyclesBidirectionally(t *testing.T) {
+	previousStyle := config.Current.Style
+	t.Cleanup(func() {
+		config.Current.Style = previousStyle
+	})
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	names := config.ThemeNames()
+	if len(names) < 3 {
+		t.Fatalf("expected at least 3 themes, got %d", len(names))
+	}
+
+	copied := *previousStyle
+	copied.Theme = names[0]
+	config.Current.Style = &copied
+
+	m := &Model{}
+	m.toggleSettings()
+	themeRow := -1
+	for i, item := range m.settings.items {
+		if item.label == "Тема" {
+			themeRow = i
+			break
+		}
+	}
+	if themeRow < 0 {
+		t.Fatal("theme setting not found")
+	}
+	m.settings.index = themeRow
+
+	m.settings.change(1)
+	if got := config.Current.Style.Theme; got != names[1] {
+		t.Fatalf("after right: theme = %q, want %q", got, names[1])
+	}
+
+	m.settings.change(-1)
+	if got := config.Current.Style.Theme; got != names[0] {
+		t.Fatalf("after left: theme = %q, want %q", got, names[0])
+	}
+
+	m.settings.change(-1)
+	if got := config.Current.Style.Theme; got != names[len(names)-1] {
+		t.Fatalf("after wrap left: theme = %q, want %q", got, names[len(names)-1])
+	}
+}
+
+func TestSettingsCacheCyclesBidirectionally(t *testing.T) {
+	previousCache := config.Current.CacheTracks
+	t.Cleanup(func() { config.Current.CacheTracks = previousCache })
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	config.Current.CacheTracks = config.CACHE_NONE
+	m := &Model{}
+	m.toggleSettings()
+	cacheRow := -1
+	for i, item := range m.settings.items {
+		if item.label == "Кэш треков" {
+			cacheRow = i
+			break
+		}
+	}
+	if cacheRow < 0 {
+		t.Fatal("cache setting not found")
+	}
+	m.settings.index = cacheRow
+
+	m.settings.change(1)
+	if config.Current.CacheTracks != config.CACHE_LIKED_ONLY {
+		t.Fatalf("after right 1: got %d, want %d", config.Current.CacheTracks, config.CACHE_LIKED_ONLY)
+	}
+	m.settings.change(1)
+	if config.Current.CacheTracks != config.CACHE_ALL {
+		t.Fatalf("after right 2: got %d, want %d", config.Current.CacheTracks, config.CACHE_ALL)
+	}
+	m.settings.change(1)
+	if config.Current.CacheTracks != config.CACHE_NONE {
+		t.Fatalf("after right wrap: got %d, want %d", config.Current.CacheTracks, config.CACHE_NONE)
+	}
+
+	m.settings.change(-1)
+	if config.Current.CacheTracks != config.CACHE_ALL {
+		t.Fatalf("after left wrap: got %d, want %d", config.Current.CacheTracks, config.CACHE_ALL)
+	}
+	m.settings.change(-1)
+	if config.Current.CacheTracks != config.CACHE_LIKED_ONLY {
+		t.Fatalf("after left 2: got %d, want %d", config.Current.CacheTracks, config.CACHE_LIKED_ONLY)
+	}
+	m.settings.change(-1)
+	if config.Current.CacheTracks != config.CACHE_NONE {
+		t.Fatalf("after left 3: got %d, want %d", config.Current.CacheTracks, config.CACHE_NONE)
+	}
+}
