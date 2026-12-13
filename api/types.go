@@ -495,7 +495,7 @@ type SearchSuggest struct {
 
 type TrackLyrics struct {
 	DownloadUrl     string   `json:"downloadUrl"`
-	LyricId         string   `json:"lyricId"`
+	LyricId         ID       `json:"lyricId"`
 	ExternalLyricId string   `json:"externalLyricId"`
 	Writers         []string `json:"writers"`
 	Major           struct {
