@@ -4,6 +4,7 @@ package mpris
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -63,13 +64,30 @@ func (mh *MprisHandler) Seek(offset types.Microseconds) error {
 	return nil
 }
 
+func mprisTrackObjectPath(trackID string) dbus.ObjectPath {
+	if len(trackID) == 0 {
+		return dbus.ObjectPath("/org/mpris/MediaPlayer2/NoTrack")
+	}
+	var b strings.Builder
+	b.Grow(len(trackID))
+	for _, r := range trackID {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return dbus.ObjectPath("/org/mpris/MediaPlayer2/" + b.String())
+}
+
 func (mh *MprisHandler) SetPosition(trackId string, position types.Microseconds) error {
 	mh.msgChan <- handler.Message{
 		Type: handler.MSG_GET_METADATA,
 	}
 
 	resp, ok := (<-mh.ansChan).(handler.TrackMetadata)
-	if !ok || resp.TrackId != trackId {
+	expected := string(mprisTrackObjectPath(resp.TrackId))
+	if !ok || (trackId != expected && (resp.TrackId == "" || trackId != resp.TrackId)) {
 		return fmt.Errorf("trackId mismatch")
 	}
 
@@ -126,11 +144,7 @@ func (mh *MprisHandler) Metadata() (md types.Metadata, err error) {
 		return
 	}
 
-	if len(resp.TrackId) == 0 {
-		resp.TrackId = "NoTrack"
-	}
-
-	md.TrackId = dbus.ObjectPath("/org/mpris/MediaPlayer2/" + resp.TrackId)
+	md.TrackId = mprisTrackObjectPath(resp.TrackId)
 	md.Length = types.Microseconds(resp.Length.Microseconds())
 	md.ArtUrl = "file://" + resp.CoverUrl
 	md.Album = resp.AlbumName

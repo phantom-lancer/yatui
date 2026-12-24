@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"io"
+	"math"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -96,12 +97,13 @@ func (m *Model) SeekTo(fraction float64) tea.Cmd {
 	// Rewind: the decoder queue may be ahead of the samples Oto has consumed.
 	target := int64(float64(length) * fraction)
 	target -= target % 4
+	fraction = clamp01(float64(target) / float64(length))
+	m.seekFloorFrac.Store(math.Float64bits(fraction))
 	m.player.SetVolume(0)
 	if _, err := m.player.Seek(target, io.SeekStart); err != nil {
 		m.trackWrapper.sendSeekError(err)
 		return nil
 	}
-	fraction = clamp01(float64(target) / float64(length))
 	m.progressFrac = fraction
 	m.trackWrapper.setProgress(fraction)
 	return nil
@@ -114,6 +116,7 @@ func (m *Model) SeekToStart() tea.Cmd {
 		return nil
 	}
 
+	m.seekFloorFrac.Store(math.Float64bits(0))
 	m.player.SetVolume(0)
 	m.player.Seek(0, io.SeekStart)
 	m.playtime = 0

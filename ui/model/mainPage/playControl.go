@@ -524,6 +524,9 @@ func (m *Model) applyLoadedTrack(msg trackReadyMsg) {
 	m.discordUpdate(track, true)
 	m.indicateCurrentTrackPlaying(true)
 	m.mediaHandler.OnPlayback()
+	m.mediaHandler.OnSeek(0)
+	m.mprisNeedSync = true
+	m.mprisSyncFloor = 0
 
 	if m.client != nil {
 		go m.client.PlayTrack(track, msg.fromCache)
