@@ -120,10 +120,17 @@ type Model struct {
 	volumeFadeGeneration uint64
 	lastVolumeKey        time.Time
 	rewindAmount         time.Duration
-	playerContext        *oto.Context
-	player               *oto.Player
-	trackWrapper         *readWrapper
-	bufferedReader       *asyncPCMReader
+	playerContext  *oto.Context
+	player         *oto.Player
+	trackWrapper   *readWrapper
+	bufferedReader *asyncPCMReader
+	outputBufferMs float64
+
+	audioPlayer     atomic.Pointer[oto.Player]
+	audioReader     atomic.Pointer[asyncPCMReader]
+	audioDurationMs atomic.Int64
+	audioSampleRate atomic.Int64
+	seekFloorFrac   atomic.Uint64
 
 	program     *tea.Program
 	likesMap    *map[string]bool
@@ -215,6 +222,7 @@ func New(p *tea.Program, likesMap *map[string]bool, dislikesMap *map[string]bool
 	} else if bufferMs > 500 {
 		bufferMs = 500
 	}
+	m.outputBufferMs = bufferMs
 	op := &oto.NewContextOptions{
 		SampleRate:   44100,
 		ChannelCount: 2,
@@ -688,6 +696,11 @@ func (m *Model) Progress() float64 {
 
 // barPercent is the fraction the progress bar and the elapsed time show.
 func (m *Model) barPercent() float64 {
+	if !m.loading && m.audioReader.Load() != nil && m.audioPlayer.Load() != nil {
+		if durationMs := m.audioDurationMs.Load(); durationMs > 0 {
+			return clamp01(float64(m.Position()) / float64(time.Duration(durationMs)*time.Millisecond))
+		}
+	}
 	return clamp01(m.progressFrac)
 }
 
@@ -701,7 +714,72 @@ func clamp01(v float64) float64 {
 	return v
 }
 
+// audibleDuration estimates the playback position currently reaching the
+// speakers by subtracting PCM queued in Oto's player buffer and the average
+// 2-period hardware ring-buffer delay (0.75 * outputBufferMs) from the
+// position fed into Oto.
+func audibleDuration(durationMs int64, fedFrac float64, ready bool, seekFloorFrac float64, bufferedBytes int, sampleRate int, outputBufferMs float64) time.Duration {
+	if durationMs <= 0 {
+		return 0
+	}
+	fedFrac = clamp01(fedFrac)
+	seekFloorFrac = clamp01(seekFloorFrac)
+	if !ready {
+		return time.Duration(float64(durationMs) * fedFrac * float64(time.Millisecond))
+	}
+	if sampleRate <= 0 {
+		sampleRate = 44100
+	}
+	fedMs := float64(durationMs) * fedFrac
+	floorMs := float64(durationMs) * seekFloorFrac
+	bufferedMs := float64(bufferedBytes) * 1000.0 / float64(sampleRate*4)
+	hwDelayMs := outputBufferMs * 0.75
+	playedMs := fedMs - bufferedMs - hwDelayMs
+	if playedMs < floorMs {
+		playedMs = floorMs
+	}
+	if playedMs < 0 {
+		playedMs = 0
+	}
+	if playedMs > float64(durationMs) {
+		playedMs = float64(durationMs)
+	}
+	return time.Duration(playedMs * float64(time.Millisecond))
+}
+
+func playerBufferBytes(outputBufferMs float64, sampleRate int) int {
+	if outputBufferMs <= 0 {
+		return 0
+	}
+	if sampleRate <= 0 {
+		sampleRate = 44100
+	}
+	bytes := int(pcmLengthBytes(int(outputBufferMs), sampleRate))
+	bytes -= bytes % 4
+	if bytes < 4096 {
+		bytes = 4096
+	}
+	return bytes
+}
+
 func (m *Model) Position() time.Duration {
+	reader := m.audioReader.Load()
+	player := m.audioPlayer.Load()
+	durationMs := m.audioDurationMs.Load()
+	if reader != nil && player != nil && durationMs > 0 {
+		return audibleDuration(
+			durationMs,
+			reader.Progress(),
+			reader.IsReady(),
+			math.Float64frombits(m.seekFloorFrac.Load()),
+			player.BufferedSize(),
+			int(m.audioSampleRate.Load()),
+			m.outputBufferMs,
+		)
+	}
+	if m.trackWrapper == nil {
+		return 0
+	}
 	return time.Duration(float64(m.track.DurationMs)*m.trackWrapper.Progress()) * time.Millisecond
 }
 
@@ -824,6 +902,14 @@ func (m *Model) StartTrack(track *api.Track, reader *stream.BufferedStream, lyri
 	m.bufferedReader = newAsyncPCMReader(m.trackWrapper)
 
 	m.player = m.playerContext.NewPlayer(m.bufferedReader)
+	if bufBytes := playerBufferBytes(m.outputBufferMs, 44100); bufBytes > 0 {
+		m.player.SetBufferSize(bufBytes)
+	}
+	m.seekFloorFrac.Store(math.Float64bits(0))
+	m.audioDurationMs.Store(int64(m.track.DurationMs))
+	m.audioSampleRate.Store(int64(m.trackWrapper.SampleRate()))
+	m.audioReader.Store(m.bufferedReader)
+	m.audioPlayer.Store(m.player)
 	m.player.SetVolume(0)
 	m.player.Play()
 	m.lyrics = lyrics
@@ -838,6 +924,10 @@ func (m *Model) StartTrack(track *api.Track, reader *stream.BufferedStream, lyri
 func (m *Model) Stop() {
 	m.loading = false
 	m.volumeFadeGeneration++
+	m.audioPlayer.Store(nil)
+	m.audioReader.Store(nil)
+	m.audioDurationMs.Store(0)
+	m.seekFloorFrac.Store(math.Float64bits(0))
 	if m.player != nil && m.player.IsPlaying() {
 		m.player.SetVolume(0)
 		m.player.Pause()
@@ -924,23 +1014,33 @@ func (m *Model) Rewind(amount time.Duration) tea.Cmd {
 	m.player.SetVolume(0)
 
 	amountMs := float64(amount.Milliseconds())
-	currentPos := int64(float64(m.trackWrapper.Length()) * m.trackWrapper.Progress())
-	byteOffset := int64(math.Round((float64(m.trackWrapper.Length()) / float64(m.track.DurationMs)) * amountMs))
+	length := m.trackWrapper.Length()
+	currentPos := int64(float64(length) * m.barPercent())
+	byteOffset := int64(math.Round((float64(length) / float64(m.track.DurationMs)) * amountMs))
 
 	// align position by 4 bytes (one stereo frame, 16 bit samples): the
 	// alignment must round down, otherwise the channels are shifted
 	currentPos += byteOffset
 	currentPos -= currentPos % 4
 
+	var targetFrac float64
 	if currentPos <= 0 {
+		targetFrac = 0
+		m.seekFloorFrac.Store(math.Float64bits(targetFrac))
 		m.player.Seek(0, io.SeekStart)
-	} else if currentPos >= m.trackWrapper.Length() {
+	} else if currentPos >= length {
+		targetFrac = 1
+		m.seekFloorFrac.Store(math.Float64bits(targetFrac))
 		m.player.Seek(0, io.SeekEnd)
 	} else {
+		if length > 0 {
+			targetFrac = clamp01(float64(currentPos) / float64(length))
+		}
+		m.seekFloorFrac.Store(math.Float64bits(targetFrac))
 		m.player.Seek(currentPos, io.SeekStart)
 	}
 
-	m.progressFrac = clamp01(m.trackWrapper.Progress())
+	m.progressFrac = targetFrac
 	return nil
 }
 
@@ -949,17 +1049,40 @@ func (m *Model) SetPos(pos time.Duration) {
 		go m.program.Send(STOP)
 		return
 	}
+	if m.track.DurationMs <= 0 {
+		return
+	}
+	length := m.trackWrapper.Length()
+	if length <= 0 {
+		return
+	}
 
 	posMs := pos.Milliseconds()
-	byteOffset := int64(math.Round((float64(m.trackWrapper.Length()) / float64(m.track.DurationMs)) * float64(posMs)))
+	if posMs < 0 {
+		posMs = 0
+	}
+	if posMs > int64(m.track.DurationMs) {
+		posMs = int64(m.track.DurationMs)
+	}
+	byteOffset := int64(math.Round((float64(length) / float64(m.track.DurationMs)) * float64(posMs)))
 
 	// align position by 4 bytes (one stereo frame), rounding down
 	byteOffset -= byteOffset % 4
 	if byteOffset < 0 {
 		byteOffset = 0
 	}
-	m.player.Seek(byteOffset, io.SeekStart)
-	m.progressFrac = clamp01(float64(posMs) / float64(m.track.DurationMs))
+	if byteOffset > length {
+		byteOffset = length - length%4
+	}
+	targetFrac := clamp01(float64(byteOffset) / float64(length))
+	m.seekFloorFrac.Store(math.Float64bits(targetFrac))
+	m.player.SetVolume(0)
+	if _, err := m.player.Seek(byteOffset, io.SeekStart); err != nil {
+		m.trackWrapper.sendSeekError(err)
+		return
+	}
+	m.progressFrac = targetFrac
+	m.trackWrapper.setProgress(targetFrac)
 }
 
 func (m *Model) TrackBuffer() *stream.BufferedStream {
@@ -1068,7 +1191,7 @@ func (m *Model) renderLyrics() string {
 	if m.player != nil && m.showLyrics {
 		switch m.track.LyricsInfo.HasAvailableSyncLyrics {
 		case true:
-			idx := findNextLyricIndex(m.lyrics, int(m.Position().Milliseconds()-1000), m.lyricsSorted)
+			idx := findNextLyricIndex(m.lyrics, int(m.Position().Milliseconds()), m.lyricsSorted)
 			if idx < len(m.lyrics) {
 				previousLine = m.tryGetLyricsLine(idx - 2)
 				currentLine = m.lyricsBreak(m.tryGetLyricsLine(idx - 1))

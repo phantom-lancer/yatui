@@ -142,6 +142,10 @@ type Model struct {
 	playGeneration int64
 	// loadingTrackId is the track that is being downloaded right now, if any.
 	loadingTrackId string
+	// mprisNeedSync emits a single Seeked anchor once audible playback crosses
+	// mprisSyncFloor after track start or seek.
+	mprisNeedSync  bool
+	mprisSyncFloor time.Duration
 
 	manualQueue   []api.Track
 	queue         *queueModel
@@ -735,6 +739,9 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 	// player control update
 	case tracker.Control:
+		m.tracker, cmd = m.tracker.Update(message)
+		cmds = append(cmds, cmd)
+
 		switch msg {
 		case tracker.NEXT:
 			m.nextTrack()
@@ -754,11 +761,17 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.likePlayingTrack()
 			cmds = append(cmds, cmd)
 		case tracker.PLAY:
-			m.mediaHandler.OnPlayPause()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnPlayPause()
+				m.mediaHandler.OnSeek(m.tracker.Position())
+			}
 			m.showPlayStateToast()
 			m.discordRefresh(true)
 		case tracker.PAUSE:
-			m.mediaHandler.OnPlayPause()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnPlayPause()
+				m.mediaHandler.OnSeek(m.tracker.Position())
+			}
 			m.showPlayStateToast()
 			m.discordRefresh(false)
 		case tracker.STOP:
@@ -766,14 +779,24 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.clearPreload()
 			m.playGeneration++
 			m.loadingTrackId = ""
+			m.mprisNeedSync = false
 			m.scrobbleCancel()
 			m.discordClear()
-			m.mediaHandler.OnEnded()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnEnded()
+			}
 		case tracker.REWIND:
-			m.mediaHandler.OnSeek(m.tracker.Position())
+			pos := m.tracker.Position()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnSeek(pos)
+			}
+			m.mprisNeedSync = true
+			m.mprisSyncFloor = pos
 			m.showSeekToast()
 		case tracker.VOLUME:
-			m.mediaHandler.OnVolume()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnVolume()
+			}
 			m.showVolumeToast()
 		case tracker.CACHE_TRACK:
 			cmd = m.cacheCurrentTrack()
@@ -786,9 +809,6 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		m.tracker, cmd = m.tracker.Update(message)
-		cmds = append(cmds, cmd)
-
 	// search control update
 	case search.Control:
 		if m.isSearchActive {
@@ -797,6 +817,35 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		} else if m.isAddPlaylistActive {
 			cmd = m.addPlaylistControl(msg)
 			cmds = append(cmds, cmd)
+		}
+
+	case tracker.ProgressControl:
+		m.tracker, cmd = m.tracker.Update(message)
+		cmds = append(cmds, cmd)
+		m.syncMprisOnAudioStart()
+
+	case mediaSeekMsg:
+		if m.tracker != nil {
+			m.tracker.Rewind(msg.offset)
+			pos := m.tracker.Position()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnSeek(pos)
+			}
+			m.mprisNeedSync = true
+			m.mprisSyncFloor = pos
+			m.showSeekToast()
+		}
+
+	case mediaSetPosMsg:
+		if m.tracker != nil {
+			m.tracker.SetPos(msg.pos)
+			pos := m.tracker.Position()
+			if m.mediaHandler != nil {
+				m.mediaHandler.OnSeek(pos)
+			}
+			m.mprisNeedSync = true
+			m.mprisSyncFloor = pos
+			m.showSeekToast()
 		}
 
 	// input dialog control update
@@ -985,6 +1034,20 @@ func (m *Model) resize(width, height int) {
 	m.inputDialog.SetWidth(searchWidth)
 }
 
+type mediaSeekMsg struct{ offset time.Duration }
+type mediaSetPosMsg struct{ pos time.Duration }
+
+func (m *Model) syncMprisOnAudioStart() {
+	if !m.mprisNeedSync || m.tracker == nil || m.mediaHandler == nil || !m.tracker.IsPlaying() {
+		return
+	}
+	pos := m.tracker.Position()
+	if pos > m.mprisSyncFloor {
+		m.mprisNeedSync = false
+		m.mediaHandler.OnSeek(pos)
+	}
+}
+
 func (m *Model) mediaHandle() {
 	for msg := range m.mediaHandler.Message() {
 		switch msg.Type {
@@ -1011,12 +1074,12 @@ func (m *Model) mediaHandle() {
 		case handler.MSG_SEEK:
 			offset, ok := msg.Arg.(time.Duration)
 			if ok {
-				m.tracker.Rewind(offset)
+				m.Send(mediaSeekMsg{offset: offset})
 			}
 		case handler.MSG_SETPOS:
 			pos, ok := msg.Arg.(time.Duration)
 			if ok {
-				m.tracker.SetPos(pos)
+				m.Send(mediaSetPosMsg{pos: pos})
 			}
 
 		case handler.MSG_SET_SHUFFLE:
